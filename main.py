@@ -157,18 +157,18 @@ def get_noise_profile_from_txt(back_txt_path):
     # 返回一个以 m/z 为索引的 Series，方便后续对齐
     return pd.Series(avg_noise.values, index=mz_axis)
 #  扣除平均噪声背景
-def deduct_back(file_path,noise_series,file_back_path,output_path):
+def deduct_back(file_path,file_back_path,output_path):
     # 1. 加载数据 (index_col=0 确保 m/z 自动对齐)
     sample_df = pd.read_csv(f'{file_path}', sep='\t', index_col=0)
-    #noise_df = pd.read_csv(f'{file_back_path}', sep='\t', index_col=0)
+    noise_df = pd.read_csv(f'{file_back_path}', sep='\t', index_col=0)
 
     # 2. 计算噪声的平均值 (按行求平均)
     # axis=1 表示横向对每一行进行平均，得到一个代表平均噪声的向量
-    #noise_avg = noise_df.mean(axis=1)
+    noise_avg = noise_df.mean(axis=1)
 
     # 3. 执行背景扣除
     # .sub 指减法，axis=0 确保对齐的是索引 m/z
-    corrected_df = sample_df.sub(noise_series, axis=0)
+    corrected_df = sample_df.sub(noise_avg, axis=0)
 
     # 4. 后处理：去除负值
     corrected_df = corrected_df.clip(lower=0)
@@ -181,21 +181,21 @@ def deduct_back(file_path,noise_series,file_back_path,output_path):
 
 if __name__ == '__main__':
     # --- 主解析逻辑 ---
-    # file_path = 'initial_data/jxb.csv'  # 质谱数据集
-    # output_path = 'convert_data/jxb.txt'  # 处理后未减去背景数据集
-    # convert_csv(file_path,output_path)
-    # file_back_path = 'initial_data/jxb_back.csv'  # 背景数据集
-    # output_back_path = 'convert_data/jxb_back.txt'  # 处理后背景数据集
-    # convert_csv(file_back_path,output_back_path)
-    # deduct_path = 'convert_data/jxb_deduct_back.txt'  # 扣除背景数据集
-    # deduct_back(output_path,output_back_path,deduct_path)
-    file_path = 'PAMS_standard/100ppb.csv'  # 质谱数据集
-    output_path = 'convert_data/100ppb.txt'  # 处理后未减去背景数据集
-    convert_csv(file_path, output_path)
-    file_back_path = 'PAMS_standard/back.txt'  # 背景数据集
-    deduct_path = 'convert_data/100ppb_deduct_back.txt'  # 扣除背景数据集
-    noise_series = get_noise_profile_from_txt(file_back_path)
-    output_back_path=''
-    deduct_back(output_path, noise_series,output_back_path, deduct_path)
+    file_path = 'initial_data/jxb.csv'  # 质谱数据集
+    output_path = 'convert_data/jxb.txt'  # 处理后未减去背景数据集
+    convert_csv(file_path,output_path)
+    file_back_path = 'initial_data/jxb_back.csv'  # 背景数据集
+    output_back_path = 'convert_data/jxb_back.txt'  # 处理后背景数据集
+    convert_csv(file_back_path,output_back_path)
+    deduct_path = 'convert_data/jxb_deduct_back.txt'  # 扣除背景数据集
+    deduct_back(output_path,output_back_path,deduct_path)
+    # file_path = 'PAMS_standard/100ppb.csv'  # 质谱数据集
+    # output_path = 'convert_data/100ppb.txt'  # 处理后未减去背景数据集
+    # convert_csv(file_path, output_path)
+    # file_back_path = 'PAMS_standard/back.txt'  # 背景数据集
+    # deduct_path = 'convert_data/100ppb_deduct_back.txt'  # 扣除背景数据集
+    # noise_series = get_noise_profile_from_txt(file_back_path)
+    # output_back_path=''
+    # deduct_back(output_path, noise_series,output_back_path, deduct_path)
 
 

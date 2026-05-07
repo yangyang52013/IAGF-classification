@@ -23,15 +23,22 @@ def get_phys_tau(mz):
 
 
 def emg_model(x, A, mu, sigma, tau):
-    """指数修饰高斯模型"""
-    tau = max(tau, 1e-6)
-    sigma = max(sigma, 1e-6)
+    """
+    终极防弹版 EMG 模型：彻底免疫 NaN 和 inf 崩溃
+    """
+    tau = max(float(tau), 1e-6)
+    sigma = max(float(sigma), 1e-6)
 
     term1 = (sigma ** 2 / (2 * tau ** 2)) - ((x - mu) / tau)
-    term1 = np.clip(term1, -np.inf, 700)
     term2 = (sigma / (np.sqrt(2) * tau)) - ((x - mu) / (np.sqrt(2) * sigma))
 
-    return (A / (2 * tau)) * np.exp(term1) * erfc(term2)
+    term1 = np.clip(term1, -700, 250)
+    term2 = np.clip(term2, -700, 700)
+
+    y_calc = (A / (2 * tau)) * np.exp(term1) * erfc(term2)
+    y_safe = np.nan_to_num(y_calc, nan=0.0, posinf=1e8, neginf=0.0)
+
+    return y_safe
 
 
 def multi_emg_model(x, *params):
@@ -60,16 +67,35 @@ def estimate_peaks(x, y, dist, height_th):
     for p in peaks:
         mz_val = x[p]
         sigma_guess = 0.04
-
-        # 【修改 1】：初始猜测直接使用你的物理公式
         tau_guess = get_phys_tau(mz_val)
-
         A_init = y[p] * (sigma_guess + tau_guess) * 2.0
         guesses.extend([A_init, mz_val, sigma_guess, tau_guess])
     return guesses
 
 
-def auto_slice_islands(x, y, threshold, min_width=5, padding=20):
+# 【新增逻辑】：合并相交岛屿
+def merge_intersecting_islands(islands):
+    """合并有重叠或相交的岛屿区间"""
+    if not islands:
+        return []
+
+    # 按起始位置排序
+    islands.sort(key=lambda x: x[0])
+    merged = [list(islands[0])]
+
+    for current_start, current_end in islands[1:]:
+        last_merged_end = merged[-1][1]
+
+        # 如果当前岛屿起点在上一个岛屿终点内部或紧挨着，则合并
+        if current_start <= last_merged_end:
+            merged[-1][1] = max(last_merged_end, current_end)
+        else:
+            merged.append([current_start, current_end])
+
+    return [tuple(island) for island in merged]
+
+
+def auto_slice_islands(x, y, threshold, min_width=2, padding=20):
     is_signal = y > threshold
     diff = np.diff(is_signal.astype(int))
     starts = np.where(diff == 1)[0] + 1
@@ -85,67 +111,82 @@ def auto_slice_islands(x, y, threshold, min_width=5, padding=20):
         s_padded = max(0, s - padding)
         e_padded = min(len(y), e + padding)
         rois.append((s_padded, e_padded))
-    return rois
+
+    # 【应用新增逻辑】：在返回前，彻底清除重叠区域
+    clean_rois = merge_intersecting_islands(rois)
+    return clean_rois
 
 
 # =====================================================================
 # 模块 3: IAGF 核心迭代引擎
 # =====================================================================
 
-def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=300):
-    current_params = estimate_peaks(x, y, window_pts, base_noise_limit)
+def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=10):
+    initial_threshold = max(base_noise_limit * 2, np.max(y) * 0.05)
+    current_params = estimate_peaks(x, y, window_pts, initial_threshold)
+
     if not current_params:
         return None, None, None
 
+    min_x = float(np.min(x))
+    max_x = float(np.max(x))
     iteration = 0
     fitted_y = np.zeros_like(y)
-
-    # 设定弹性容差：允许 tau 在理论值上下波动 20%
-    # 如果你的公式偏差较大，可以把这里调高到 0.3 (30%)
+    residuals = np.copy(y)
     tau_tolerance = 0.20
 
     while iteration < max_iter:
         num_peaks = len(current_params) // 4
-
-        # 【修改 2】：为每一个峰动态构建物理边界
         low_bounds = []
         high_bounds = []
 
         for i in range(num_peaks):
-            mu_g = current_params[i * 4 + 1]  # 提取当前峰的 m/z
-            tau_ref = get_phys_tau(mu_g)  # 计算基准 tau
+            mu_g = float(current_params[i * 4 + 1])
+            tau_ref = float(get_phys_tau(mu_g))
 
-            # 计算边界
             tau_min = tau_ref * (1 - tau_tolerance)
             tau_max = tau_ref * (1 + tau_tolerance)
 
-            # [A, mu, sigma, tau]
-            low_bounds.extend([0, x[0], 0.005, tau_min])
-            high_bounds.extend([np.inf, x[-1], 0.5, tau_max])
+            low_bounds.extend([0, min_x, 0.005, float(tau_min)])
+            high_bounds.extend([np.inf, max_x, 0.5, float(tau_max)])
+
+        np_low = np.array(low_bounds)
+        np_high = np.array(high_bounds)
+        eps = 1e-6
+        safe_low = np_low + eps
+        safe_high = np_high - eps
+        safe_high = np.maximum(safe_low, safe_high)
+
+        p0_safe = np.clip(current_params, safe_low, safe_high).tolist()
 
         try:
-            popt, _ = curve_fit(multi_emg_model, x, y, p0=current_params,
-                                bounds=(low_bounds, high_bounds), maxfev=5000)
+            popt, _ = curve_fit(multi_emg_model, x, y, p0=p0_safe,
+                                bounds=(low_bounds, high_bounds),
+                                maxfev=10000)
+
             current_params = popt.tolist()
             fitted_y = multi_emg_model(x, *current_params)
+            residuals = y - fitted_y
+
         except Exception as e:
-            print(f"    [警告] 局部拟合未能收敛: {e}")
+            print(f"    [警告] 局部拟合未能收敛 ({e})。已启用降级保护，保留上一轮最佳参数。")
+            current_params = p0_safe
+            fitted_y = multi_emg_model(x, *current_params)
+            residuals = y - fitted_y
             break
 
-        residuals = y - fitted_y
         smooth_res = gaussian_filter1d(residuals, sigma=1.2)
-
         rms = np.sqrt(np.mean(residuals ** 2))
         dynamic_threshold = base_noise_limit + (np.max(fitted_y) / dynamic_c)
 
         if rms < dynamic_threshold:
             break
 
-        new_candidate_params = estimate_peaks(x, smooth_res, window_pts, dynamic_threshold * 1.2)
-        if not new_candidate_params:
+        new_candidates = estimate_peaks(x, smooth_res, window_pts, dynamic_threshold * 1.2)
+        if not new_candidates:
             break
 
-        current_params.extend(new_candidate_params)
+        current_params.extend(new_candidates)
         iteration += 1
 
     return current_params, fitted_y, residuals
@@ -157,7 +198,7 @@ def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=30
 
 def run_full_automation(x_all, y_all, plot_results):
     print(">>> 启动 IAGF-EMG 全自动解析管线...")
-    base_noise = get_smart_baseline(x_all, y_all, start_mz=80, end_mz=85)
+    base_noise = get_smart_baseline(x_all, y_all, start_mz=8, end_mz=20)
     print(f"[*] 环境基线测定完毕: {base_noise:.4f}")
 
     regions = auto_slice_islands(x_all, y_all, threshold=base_noise, padding=20)
@@ -173,7 +214,16 @@ def run_full_automation(x_all, y_all, plot_results):
             continue
 
         print(f"  -> 正在处理第 {i + 1}/{len(regions)} 区间 (m/z {x_seg[0]:.2f} - {x_seg[-1]:.2f})")
-        params, fit_y, res = iagf_emg_main(x_seg, y_seg, base_noise, window_pts=7)
+
+        # 【应用新增逻辑】：安全调用拆包，防御 NoneType 崩溃
+        fit_result = iagf_emg_main(x_seg, y_seg, base_noise, window_pts=7)
+
+        if fit_result is None:
+            continue
+        if isinstance(fit_result, tuple) and fit_result[0] is None:
+            continue
+
+        params, fit_y, res = fit_result
 
         if params:
             final_results.append({
@@ -224,32 +274,41 @@ def extract_stick_spectrum(final_results, output_path):
             area = p[i]
             mz_centroid = p[i + 1]
             sticks.append({
-                'mz': mz_centroid,  # 【修复 Bug】：统一键名
+                'mz': mz_centroid,
                 'area': area})
 
     df_sticks = pd.DataFrame(sticks)
-    df_sticks = df_sticks.sort_values(by='mz')
-
-    df_sticks['mz'] = df_sticks['mz'].map(lambda x: f"{x:.5f}")
-    df_sticks['area'] = df_sticks['area'].map(lambda x: f"{x:.2f}")
-
-    df_sticks.to_csv(output_path, sep='\t', index=False, header=False)
-
-    print(f">>> 棒图数据已保存至: {output_path}")
-    print(f">>> 共提取特征峰数量: {len(df_sticks)}")
+    if not df_sticks.empty:
+        df_sticks = df_sticks.sort_values(by='mz')
+        df_sticks['mz'] = df_sticks['mz'].map(lambda x: f"{x:.5f}")
+        df_sticks['area'] = df_sticks['area'].map(lambda x: f"{x:.2f}")
+        df_sticks.to_csv(output_path, sep='\t', index=False, header=False)
+        print(f">>> 棒图数据已保存至: {output_path}")
+        print(f">>> 共提取特征峰数量: {len(df_sticks)}")
+    else:
+        print(">>> 提取结果为空，未生成棒图文件。")
 
 
 if __name__ == "__main__":
-    sim_mz = np.linspace(80, 100, 1360)
+    file_path = 'convert_data/100ppb_deduct_back.txt'
 
-    # 模拟时采用接近你公式的 tau 值
-    sim_y = emg_model(sim_mz, A=10000, mu=88.1, sigma=0.04, tau=0.032) + \
-            emg_model(sim_mz, A=6000, mu=88.28, sigma=0.05, tau=0.032) + \
-            emg_model(sim_mz, A=3000, mu=88.45, sigma=0.04, tau=0.032)
+    # 增加异常处理防止读取报错
+    try:
+        df = pd.read_csv(file_path, sep='\t', index_col=0)
+        x_all = df.index.values.astype(float)
+        y_first_group = df.iloc[:, 0].values.astype(float)
 
-    sim_y += np.random.normal(0, 20, len(sim_mz))
+        x_input = x_all.flatten()
+        y_input = y_first_group.flatten()
+        y_input = np.nan_to_num(y_input, nan=0.0, posinf=np.max(y_input), neginf=0.0)
 
-    extracted_features = run_full_automation(sim_mz, sim_y, plot_results=True)
+        print(f"成功加载数据！")
+        print(f"m/z 范围: {x_all[0]:.5f} - {x_all[-1]:.5f}")
+        print(f"正在处理的列名: {df.columns[0]}")
+        print(f"数据点数: {len(x_all)}")
 
-    # 测试棒图导出
-    # extract_stick_spectrum(extracted_features, 'test_sticks.txt')
+        extracted_features = run_full_automation(x_input, y_input, plot_results=True)
+        extract_stick_spectrum(extracted_features, 'spectrometry_bar_data/test_100ppb.txt')
+
+    except FileNotFoundError:
+        print(f"找不到文件: {file_path}，请确认路径正确。")
