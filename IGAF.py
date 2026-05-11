@@ -121,7 +121,7 @@ def auto_slice_islands(x, y, threshold, min_width=2, padding=20):
 # 模块 3: IAGF 核心迭代引擎
 # =====================================================================
 
-def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=10):
+def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5):
     initial_threshold = max(base_noise_limit * 2, np.max(y) * 0.05)
     current_params = estimate_peaks(x, y, window_pts, initial_threshold)
 
@@ -132,7 +132,6 @@ def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=10
     max_x = float(np.max(x))
     iteration = 0
     fitted_y = np.zeros_like(y)
-    residuals = np.copy(y)
     tau_tolerance = 0.20
 
     while iteration < max_iter:
@@ -147,8 +146,12 @@ def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=10
             tau_min = tau_ref * (1 - tau_tolerance)
             tau_max = tau_ref * (1 + tau_tolerance)
 
-            low_bounds.extend([0, min_x, 0.005, float(tau_min)])
-            high_bounds.extend([np.inf, max_x, 0.5, float(tau_max)])
+            sigma_nominal = mu_g * 0.00024
+            sigma_min = max(0.003, sigma_nominal * 0.3)
+            sigma_max = min(0.3, sigma_nominal * 5.0)
+
+            low_bounds.extend([0, min_x, float(sigma_min), float(tau_min)])
+            high_bounds.extend([np.inf, max_x, float(sigma_max), float(tau_max)])
 
         np_low = np.array(low_bounds)
         np_high = np.array(high_bounds)
@@ -177,7 +180,7 @@ def iagf_emg_main(x, y, base_noise_limit, window_pts=7, max_iter=5, dynamic_c=10
 
         smooth_res = gaussian_filter1d(residuals, sigma=1.2)
         rms = np.sqrt(np.mean(residuals ** 2))
-        dynamic_threshold = base_noise_limit + (np.max(fitted_y) / dynamic_c)
+        dynamic_threshold = base_noise_limit * 3 + np.max(fitted_y) * 0.02
 
         if rms < dynamic_threshold:
             break
@@ -290,25 +293,39 @@ def extract_stick_spectrum(final_results, output_path):
 
 
 if __name__ == "__main__":
-    file_path = 'convert_data/100ppb_deduct_back.txt'
+    file_path = 'convert_data/10ppb_deduct_back.txt'
 
-    # 增加异常处理防止读取报错
-    try:
-        df = pd.read_csv(file_path, sep='\t', index_col=0)
-        x_all = df.index.values.astype(float)
-        y_first_group = df.iloc[:, 0].values.astype(float)
+    sim_mz = np.linspace(80, 100, 1360)
 
-        x_input = x_all.flatten()
-        y_input = y_first_group.flatten()
-        y_input = np.nan_to_num(y_input, nan=0.0, posinf=np.max(y_input), neginf=0.0)
+    # 模拟时采用接近你公式的 tau 值
 
-        print(f"成功加载数据！")
-        print(f"m/z 范围: {x_all[0]:.5f} - {x_all[-1]:.5f}")
-        print(f"正在处理的列名: {df.columns[0]}")
-        print(f"数据点数: {len(x_all)}")
+    sim_y = emg_model(sim_mz, A=10000, mu=88.1, sigma=0.04, tau=0.032) + \
+            emg_model(sim_mz, A=6000, mu=88.28, sigma=0.05, tau=0.032) + \
+            emg_model(sim_mz, A=3000, mu=88.45, sigma=0.04, tau=0.032)
 
-        extracted_features = run_full_automation(x_input, y_input, plot_results=True)
-        extract_stick_spectrum(extracted_features, 'spectrometry_bar_data/test_100ppb.txt')
 
-    except FileNotFoundError:
-        print(f"找不到文件: {file_path}，请确认路径正确。")
+
+    sim_y += np.random.normal(0, 20, len(sim_mz))
+
+
+
+    extracted_features = run_full_automation(sim_mz, sim_y, plot_results=True)
+    # # 增加异常处理防止读取报错
+    # try:
+    #     df = pd.read_csv(file_path, sep='\t', index_col=0)
+    #     x_all = df.index.values.astype(float)
+    #     y_first_group = df.iloc[:, 0].values.astype(float)
+    #
+    #     x_input = x_all.flatten()
+    #     y_input = y_first_group.flatten()
+    #     y_input = np.nan_to_num(y_input, nan=0.0, posinf=np.max(y_input), neginf=0.0)
+    #
+    #     print(f"成功加载数据！")
+    #     print(f"m/z 范围: {x_all[0]:.5f} - {x_all[-1]:.5f}")
+    #     print(f"正在处理的列名: {df.columns[0]}")
+    #     print(f"数据点数: {len(x_all)}")
+    #
+    #     extracted_features = run_full_automation(x_input, y_input, plot_results=True)
+    #     extract_stick_spectrum(extracted_features, 'spectrometry_bar_data/test_10ppb.txt')
+    # except FileNotFoundError:
+    #     print(f"找不到文件: {file_path}，请确认路径正确。")

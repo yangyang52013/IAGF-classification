@@ -134,7 +134,7 @@ def convert_csv(file_path,output_path):
         df_wide.to_csv(f'{output_path}', sep='\t')
 
         print(f"处理完成！矩阵形状: {df_wide.shape} (m/z行数 x 样本列数)")
-    print(f"处理完成！共识别到 {block_count + 1} 组数据，结果已保存至{output_path}")
+    print(f"处理完成！共识别到 {block_count} 组数据，结果已保存至{output_path}")
 
 
 def get_noise_profile_from_txt(back_txt_path):
@@ -194,8 +194,6 @@ if __name__ == '__main__':
     # convert_csv(file_path, output_path)
     # file_back_path = 'PAMS_standard/back.txt'  # 背景数据集
     # deduct_path = 'convert_data/100ppb_deduct_back.txt'  # 扣除背景数据集
-    # noise_series = get_noise_profile_from_txt(file_back_path)
-    # output_back_path=''
-    # deduct_back(output_path, noise_series,output_back_path, deduct_path)
+    # deduct_back(output_path, file_back_path, deduct_path)
 
 
